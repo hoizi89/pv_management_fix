@@ -1251,6 +1251,7 @@ class ConfigurationDiagnosticSensor(BaseEntity):
             "tracked_feed_in_kwh": round(self.ctrl._total_feed_in_kwh, 4),
             "first_seen_date": self.ctrl._first_seen_date.isoformat() if self.ctrl._first_seen_date else None,
             "days_tracked": self.ctrl.days_since_installation,
+            "installation_date": str(self.ctrl.installation_date) if self.ctrl.installation_date else None,
         }
 
     @property
@@ -1503,7 +1504,14 @@ class QuotaForecastSensor(BaseEntity):
         forecast = self.ctrl.quota_forecast_kwh
         attrs = {
             "quota_kwh": self.ctrl.quota_yearly_kwh,
+            "method": self.ctrl.quota_forecast_method,
         }
+        linear = self.ctrl.quota_forecast_linear_kwh
+        if linear is not None:
+            attrs["linear_forecast_kwh"] = round(linear, 0)
+        seasonal = self.ctrl.quota_seasonal_info
+        if seasonal is not None:
+            attrs.update(seasonal)
         if forecast is not None:
             diff = forecast - self.ctrl.quota_yearly_kwh
             attrs["forecast_diff_kwh"] = round(diff, 0)
@@ -1601,8 +1609,7 @@ class QuotaStatusSensor(BaseEntity):
 
     @property
     def icon(self) -> str:
-        reserve = self.ctrl.quota_reserve_kwh
-        if reserve >= 0:
+        if self.ctrl.quota_on_track:
             return "mdi:text-box-check"
         return "mdi:text-box-remove"
 
@@ -1617,6 +1624,7 @@ class QuotaStatusSensor(BaseEntity):
         forecast = self.ctrl.quota_forecast_kwh
         if forecast is not None:
             attrs["forecast_kwh"] = round(forecast, 0)
+            attrs["forecast_method"] = self.ctrl.quota_forecast_method
         budget = self.ctrl.quota_daily_budget_kwh
         if budget is not None:
             attrs["daily_budget_kwh"] = round(budget, 1)

@@ -148,6 +148,63 @@ def clamp(value: float, min_value: float | None, max_value: float | None) -> flo
 
 
 # =============================================================================
+# STROMKONTINGENT: SAISONALE PROGNOSE
+# =============================================================================
+
+# Bounds for the scaling factor this year vs. last year (recent window).
+SEASONAL_FACTOR_MIN = 0.5
+SEASONAL_FACTOR_MAX = 2.0
+
+
+def seasonal_quota_forecast(
+    consumed_kwh: float,
+    last_year_rest_kwh: float,
+    recent_kwh: float,
+    recent_last_year_kwh: float,
+) -> tuple[float, float]:
+    """Projected grid import at the end of the quota period.
+
+    A linear projection (consumed / days_elapsed * 365) ignores the season:
+    in December it extrapolates a spring/summer average and reports a large
+    reserve although the winter months are still ahead. Instead, the
+    remaining days are taken from last year's import over the same calendar
+    window, scaled by how this year's recent consumption compares to the same
+    window last year (clamped, so a single cold or warm spell cannot dominate).
+
+    Returns (forecast_kwh, factor).
+    """
+    factor = 1.0
+    if recent_kwh > 0 and recent_last_year_kwh > 0:
+        factor = clamp(
+            recent_kwh / recent_last_year_kwh,
+            SEASONAL_FACTOR_MIN,
+            SEASONAL_FACTOR_MAX,
+        )
+    return consumed_kwh + max(0.0, last_year_rest_kwh) * factor, factor
+
+
+# =============================================================================
+# ROI
+# =============================================================================
+
+
+def annual_yield_percent(
+    total_savings: float, installation_cost: float, days: int
+) -> float | None:
+    """Average yearly savings as a percentage of the investment.
+
+    The previous formula subtracted cost/years from the yearly savings, which
+    only depends on how long the system has been running and produced large
+    negative values (e.g. -31 %/year for a system that actually returns
+    ~11 % per year).
+    """
+    if installation_cost <= 0 or days <= 0:
+        return None
+    annual_savings = total_savings / (days / 365.0)
+    return annual_savings / installation_cost * 100
+
+
+# =============================================================================
 # PERIODEN (#5 / #8)
 # =============================================================================
 

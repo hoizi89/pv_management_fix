@@ -294,9 +294,9 @@ Appears when the quota is enabled.
 | Quota Reserve | kWh | Over/under budget (positive = good) |
 | Quota Daily Budget | kWh/day | Allowed daily consumption |
 | Quota Today Remaining | kWh | Daily budget minus today's consumption |
-| Quota Forecast | kWh | Yearly consumption projection |
+| Quota Forecast | kWh | Projected consumption at period end — seasonal (last year's import for the remaining days, scaled by the last 30 days vs. the same window last year) once one year of recorder statistics exists, otherwise linear. Attribute `method` shows which one |
 | Quota Remaining Days | Days | Remaining days in period |
-| Quota Status | — | Text summary |
+| Quota Status | — | Text summary (uses the seasonal forecast when available) |
 
 ---
 
@@ -463,6 +463,11 @@ For **spot tariffs** (aWATTar, smartENERGY) with battery management:
 ---
 
 ## Changelog
+
+### v2.7.0
+- **Neu:** Saisonale Kontingent-Prognose. Die lineare Hochrechnung hat im Winter mit dem Jahresdurchschnitt gerechnet und eine große Reserve gemeldet, obwohl die verbrauchsstarken Monate noch kommen. Jetzt: Verbrauch bisher + Vorjahres-Netzbezug der restlichen Periode (Recorder-Statistik), skaliert mit den letzten 30 Tagen gegen dasselbe Fenster im Vorjahr (Faktor 0,5–2). Ohne ein Jahr Statistik bleibt es linear. Status-Text und -Icon richten sich nach der Prognose
+- **Fix:** „ROI pro Jahr" war falsch (zog Kosten/Laufzeit von der Jahresersparnis ab, z. B. −31 %/Jahr statt +11 %). Jetzt: durchschnittliche Ersparnis pro Jahr / Investition
+- Konfigurations-Sensor zeigt zusätzlich `installation_date` (`first_seen_date` ist der Tracking-Start, nicht die Installation)
 
 ### v2.6.1
 - **Fix:** Deprecation-Warnung `via_device` behoben — Untergeräte verweisen per `via_device_id` auf das Hauptgerät (nötig ab HA 2027.8)

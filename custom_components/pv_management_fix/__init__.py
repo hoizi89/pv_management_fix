@@ -53,7 +53,13 @@ from .calc import (
     helper_savings_offset, start_of_day,
     offset_value_eur, revalue_energy_offset,
     max_delta_kwh, previous_month,
+    seasonal_quota_forecast, annual_yield_percent,
 )
+
+# Seasonal quota forecast: compare the last N days with the same window
+# one year earlier (364 days = 52 weeks, keeps weekdays aligned).
+QUOTA_SEASONAL_RECENT_DAYS = 30
+QUOTA_SEASONAL_SHIFT_DAYS = 364
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -192,6 +198,9 @@ class PVManagementFixController:
 
         # Quota: Zählerstand bei Tagesbeginn (für robustes "Heute Verbleibend")
         self._quota_day_start_meter: float = 0.0
+        # Seasonal quota forecast from recorder statistics (None = not available,
+        # falls back to the linear projection)
+        self._quota_seasonal: dict[str, Any] | None = None
         self._quota_day_start_date: date | None = None
 
         # Load Forecast (optional, 24x7 Profile)
@@ -802,17 +811,79 @@ class PVManagementFixController:
 
     @property
     def quota_forecast_kwh(self) -> float | None:
-        """Hochrechnung: Verbrauch am Periodenende bei aktuellem Tempo."""
+        """Hochrechnung: Verbrauch am Periodenende.
+
+        Saisonal (Vorjahresverlauf der Restperiode, skaliert), sobald genug
+        Recorder-Statistik da ist, sonst linear nach aktuellem Tempo.
+        """
+        seasonal = self._quota_seasonal
+        if seasonal is not None:
+            forecast, _factor = seasonal_quota_forecast(
+                self.quota_consumed_kwh,
+                seasonal["last_year_rest_kwh"],
+                seasonal["recent_kwh"],
+                seasonal["recent_last_year_kwh"],
+            )
+            return forecast
+        return self.quota_forecast_linear_kwh
+
+    @property
+    def quota_forecast_linear_kwh(self) -> float | None:
+        """Lineare Hochrechnung (aktuelles Durchschnittstempo × 365)."""
         days_elapsed = self.quota_days_elapsed
         if days_elapsed <= 0:
             return None
         return (self.quota_consumed_kwh / days_elapsed) * self.quota_days_total
 
     @property
+    def quota_forecast_method(self) -> str:
+        """'seasonal' oder 'linear'."""
+        return "seasonal" if self._quota_seasonal is not None else "linear"
+
+    @property
+    def quota_seasonal_info(self) -> dict[str, Any] | None:
+        """Kennzahlen der saisonalen Prognose (für Attribute)."""
+        seasonal = self._quota_seasonal
+        if seasonal is None:
+            return None
+        _forecast, factor = seasonal_quota_forecast(
+            self.quota_consumed_kwh,
+            seasonal["last_year_rest_kwh"],
+            seasonal["recent_kwh"],
+            seasonal["recent_last_year_kwh"],
+        )
+        return {
+            "last_year_rest_kwh": round(seasonal["last_year_rest_kwh"], 0),
+            "recent_kwh": round(seasonal["recent_kwh"], 0),
+            "recent_last_year_kwh": round(seasonal["recent_last_year_kwh"], 0),
+            "recent_days": QUOTA_SEASONAL_RECENT_DAYS,
+            "seasonal_factor": round(factor, 2),
+            "updated": seasonal["updated"],
+        }
+
+    @property
+    def quota_on_track(self) -> bool:
+        """True, wenn das Kontingent voraussichtlich reicht.
+
+        Mit saisonaler Prognose zählt die Prognose, sonst die lineare Reserve.
+        """
+        if self._quota_seasonal is not None:
+            forecast = self.quota_forecast_kwh
+            return forecast is None or forecast <= self.quota_yearly_kwh
+        return self.quota_reserve_kwh >= 0
+
+    @property
     def quota_status_text(self) -> str:
         """Status-Text für Kontingent."""
         if not self.quota_enabled or self.quota_start_date is None:
             return "Nicht konfiguriert"
+        if self._quota_seasonal is not None:
+            forecast = self.quota_forecast_kwh
+            if forecast is not None:
+                diff = forecast - self.quota_yearly_kwh
+                if diff > 0:
+                    return f"Prognose über Kontingent (+{diff:.0f} kWh)"
+                return f"Im Budget (Prognose {abs(diff):.0f} kWh darunter)"
         reserve = self.quota_reserve_kwh
         if reserve >= 0:
             return f"Im Budget (+{reserve:.0f} kWh Reserve)"
@@ -1110,15 +1181,10 @@ class PVManagementFixController:
 
     @property
     def annual_roi_percent(self) -> float | None:
-        """Jährlicher ROI in %."""
-        if self.installation_cost <= 0:
-            return None
-        days = self.days_since_installation
-        if days <= 0:
-            return None
-        years = days / 365.0
-        annual_savings = self.total_savings / years
-        return ((annual_savings - (self.installation_cost / years)) / self.installation_cost) * 100
+        """Jährliche Rendite in %: Ersparnis pro Jahr / Investition."""
+        return annual_yield_percent(
+            self.total_savings, self.installation_cost, self.days_since_installation
+        )
 
     @property
     def days_since_installation(self) -> int:
@@ -2434,6 +2500,72 @@ class PVManagementFixController:
         self._last_grid_import_kwh = current_import
         self._notify_entities()
 
+    async def _async_update_quota_seasonal(self) -> None:
+        """Reads last year's grid import from recorder statistics.
+
+        Sets self._quota_seasonal, or None when there is not enough history
+        (then the linear projection is used).
+        """
+        start = self.quota_start_date
+        end = self.quota_end_date
+        if not self.quota_enabled or start is None or end is None or not self.grid_import_entity:
+            self._quota_seasonal = None
+            return
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import (
+                statistic_during_period,
+            )
+        except ImportError:
+            self._quota_seasonal = None
+            return
+
+        now = dt_util.now()
+        tz = now.tzinfo
+        end_dt = start_of_day(end, tz)
+        if now >= end_dt:
+            self._quota_seasonal = None
+            return
+        shift = timedelta(days=QUOTA_SEASONAL_SHIFT_DAYS)
+        recent = timedelta(days=QUOTA_SEASONAL_RECENT_DAYS)
+        stat_id = self.grid_import_entity
+
+        def _change(t0: datetime, t1: datetime) -> float | None:
+            result = statistic_during_period(
+                self.hass, t0, t1, stat_id, {"change"}, None
+            )
+            value = (result or {}).get("change")
+            return float(value) if value is not None else None
+
+        def _query() -> dict[str, float | None]:
+            return {
+                "last_year_rest_kwh": _change(now - shift, end_dt - shift),
+                "recent_kwh": _change(now - recent, now),
+                "recent_last_year_kwh": _change(now - recent - shift, now - shift),
+            }
+
+        try:
+            values = await get_instance(self.hass).async_add_executor_job(_query)
+        except Exception as err:  # recorder not ready, statistic missing, ...
+            _LOGGER.debug("Seasonal quota forecast unavailable: %s", err)
+            self._quota_seasonal = None
+            return
+
+        # Last year's recent window must have data, otherwise the history does
+        # not reach back far enough and the rest window would be incomplete.
+        if not values["recent_last_year_kwh"] or values["last_year_rest_kwh"] is None:
+            if self._quota_seasonal is not None:
+                _LOGGER.info("Seasonal quota forecast: not enough history, using linear projection")
+            self._quota_seasonal = None
+        else:
+            self._quota_seasonal = {
+                "last_year_rest_kwh": max(0.0, values["last_year_rest_kwh"]),
+                "recent_kwh": max(0.0, values["recent_kwh"] or 0.0),
+                "recent_last_year_kwh": max(0.0, values["recent_last_year_kwh"]),
+                "updated": now.isoformat(timespec="minutes"),
+            }
+        self._notify_entities()
+
     @callback
     def _handle_daily_rollover(self, now: datetime) -> None:
         """Garantierter Tages-Reset um Mitternacht (Issue #7).
@@ -2747,6 +2879,25 @@ class PVManagementFixController:
                 self.hass, self._handle_periodic_refresh, timedelta(minutes=5),
             )
         )
+
+        # Seasonal quota forecast: shortly after start, then hourly
+        if self.quota_enabled and self.grid_import_entity:
+            from homeassistant.helpers.event import async_call_later as _call_later
+
+            @callback
+            def _schedule_seasonal(_now: datetime) -> None:
+                if self._stopping:
+                    return
+                self.hass.async_create_task(self._async_update_quota_seasonal())
+
+            self._remove_listeners.append(
+                _call_later(self.hass, 120.0, _schedule_seasonal)
+            )
+            self._remove_listeners.append(
+                async_track_time_interval(
+                    self.hass, _schedule_seasonal, timedelta(hours=1),
+                )
+            )
 
         # --- Load Forecast (24x7 profile) — nur wenn aktiviert + Verbrauchs-Entity da ist
         if self.forecast_enabled and self.consumption_entity:

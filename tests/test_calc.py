@@ -189,3 +189,49 @@ def test_auto_detect_negative_cent_spot_price(calc):
     """Auto-Detect nutzt den Betrag: -5 (ct) ist kein Preis von -5 €/kWh."""
     assert calc.convert_price_to_eur(-5.0) == pytest.approx(-0.05)
     assert calc.convert_price_to_eur(-0.02) == pytest.approx(-0.02)
+
+
+# =============================================================================
+# Seasonal quota forecast
+# =============================================================================
+
+
+def test_seasonal_forecast_scales_last_year(calc):
+    # 2804 kWh used, last year needed 3500 kWh for the rest of the period,
+    # this year's last 30 days are 20 % above the same window last year.
+    forecast, factor = calc.seasonal_quota_forecast(2804, 3500, 1200, 1000)
+    assert factor == pytest.approx(1.2)
+    assert forecast == pytest.approx(2804 + 3500 * 1.2)
+
+
+def test_seasonal_forecast_factor_is_clamped(calc):
+    _, high = calc.seasonal_quota_forecast(0, 100, 5000, 100)
+    _, low = calc.seasonal_quota_forecast(0, 100, 1, 100)
+    assert high == calc.SEASONAL_FACTOR_MAX
+    assert low == calc.SEASONAL_FACTOR_MIN
+
+
+def test_seasonal_forecast_without_recent_data_uses_factor_one(calc):
+    forecast, factor = calc.seasonal_quota_forecast(1000, 500, 0, 0)
+    assert factor == 1.0
+    assert forecast == pytest.approx(1500)
+
+
+def test_seasonal_forecast_ignores_negative_rest(calc):
+    forecast, _ = calc.seasonal_quota_forecast(1000, -50, 100, 100)
+    assert forecast == pytest.approx(1000)
+
+
+# =============================================================================
+# ROI
+# =============================================================================
+
+
+def test_annual_yield_percent(calc):
+    # 4809 EUR saved in 862 days on 18000 EUR -> ~11.3 % per year
+    assert calc.annual_yield_percent(4809.44, 18000, 862) == pytest.approx(11.31, abs=0.01)
+
+
+def test_annual_yield_percent_invalid_input(calc):
+    assert calc.annual_yield_percent(100, 0, 100) is None
+    assert calc.annual_yield_percent(100, 1000, 0) is None
