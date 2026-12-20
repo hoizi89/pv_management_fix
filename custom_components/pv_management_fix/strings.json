@@ -54,6 +54,9 @@
     }
   },
   "options": {
+    "abort": {
+      "sensors_unavailable": "Nicht zurueckgesetzt: Ein PV-, Einspeise- oder Batterie-Zaehler ist gerade nicht verfuegbar. Bitte spaeter erneut versuchen."
+    },
     "step": {
       "init": {
         "title": "PV Energy Management+ Einstellungen",
@@ -105,6 +108,7 @@
           "feed_in_tariff_unit": "Einspeiseverguetung-Einheit",
           "feed_in_tariff": "Einspeiseverguetung — Fallback",
           "feed_in_tariff_entity": "Einspeiseverguetung per Sensor (optional)",
+          "feed_in_statistic": "Einspeiseerloes aus Statistik (optional)",
           "installation_cost": "Anschaffungskosten PV-Anlage",
           "installation_date": "Installationsdatum",
           "yearly_cost": "Jaehrliche Kosten",
@@ -124,6 +128,7 @@
           "feed_in_tariff_unit": "Einheit fuer den statischen Fallback-Wert unten",
           "feed_in_tariff": "Statische Einspeiseverguetung. Wird nur verwendet wenn KEIN Sensor ausgewaehlt ist.",
           "feed_in_tariff_entity": "Sensor der die aktuelle Einspeiseverguetung liefert (z.B. OeMAG Marktpreis). Ueberschreibt den statischen Wert oben. Einheit wird aus der Sensor-Einheit gelesen (ct/kWh oder €/kWh); nur ohne Einheit automatisch erkannt.",
+          "feed_in_statistic": "Statistik-ID mit dem kumulierten Einspeiseerloes in Euro, z.B. oemag:feed_in_revenue. Ersetzt die eigene Berechnung inkl. Einspeise-Korrektur, damit rueckwirkende Monatstarife stimmen.",
           "installation_cost": "Gesamtkosten der PV-Anlage (fuer Amortisationsrechnung)",
           "installation_date": "Fuer Statistiken und Prognosen",
           "yearly_cost": "Jaehrliche Kosten wie Versicherung, Wartung etc. Werden bei der Amortisation beruecksichtigt.",

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import sys
+import types
 from datetime import datetime, timedelta
 
 import pytest
@@ -32,6 +33,7 @@ from custom_components.pv_management_fix.const import (  # noqa: E402
     CONF_AMORTISATION_HELPER, CONF_RESTORE_FROM_HELPER, CONF_YEARLY_COST,
     CONF_INSTALLATION_DATE, CONF_SAVINGS_OFFSET, CONF_ENERGY_OFFSET_SELF,
     CONF_INSTALLATION_COST, CONF_MARKUP_FACTOR, CONF_PV_POWER_ENTITY,
+    CONF_FEED_IN_STATISTIC, CONF_BATTERY_CHARGE_ENTITY, CONF_BATTERY_DISCHARGE_ENTITY,
 )
 from ha_stubs import Clock, FakeEntry, FakeHass, TZ  # noqa: E402
 
@@ -336,3 +338,121 @@ def test_structure_signature_detects_export_and_power_changes():
     assert _structure_signature(base) != _structure_signature({**base, CONF_CONSUMPTION_ENTITY: "sensor.c"})
     # Reine Preis-/Offset-Änderung → kein Reload
     assert _structure_signature(base) == _structure_signature({**base, CONF_SAVINGS_OFFSET: 5.0})
+
+
+# =============================================================================
+# v2.8: Erlös-Statistik und Speicherverluste
+# =============================================================================
+
+STAT = "oemag:feed_in_revenue"
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    """Recorder-Stub: rows[statistic_id] = kumulierte Summe in €."""
+    rows = {}
+
+    class Instance:
+        async def async_add_executor_job(self, func, *args):
+            return func(*args)
+
+    def get_last_statistics(hass, number, stat_id, convert_units, types):
+        assert (number, types) == (1, {"sum"})
+        return {stat_id: [{"sum": rows[stat_id]}]} if stat_id in rows else {}
+
+    rec = types.ModuleType("homeassistant.components.recorder")
+    rec.__path__ = []
+    rec.get_instance = lambda hass: Instance()
+    stats = types.ModuleType("homeassistant.components.recorder.statistics")
+    stats.get_last_statistics = get_last_statistics
+    components = types.ModuleType("homeassistant.components")
+    components.__path__ = []
+    monkeypatch.setitem(sys.modules, "homeassistant.components", components)
+    monkeypatch.setitem(sys.modules, rec.__name__, rec)
+    monkeypatch.setitem(sys.modules, stats.__name__, stats)
+    return rows
+
+
+def test_feed_in_statistic_replaces_accumulator_and_follows_corrections(recorder):
+    ctrl, _, _ = _ctrl(_base_data(**{CONF_FEED_IN_STATISTIC: STAT}))
+    ctrl._accumulated_earnings_feed = 1434.14
+    assert ctrl.earnings_feed_in == pytest.approx(1434.14)  # noch nicht gelesen
+    recorder[STAT] = 1177.17
+    asyncio.run(ctrl._async_update_feed_in_statistic())
+    assert ctrl.earnings_feed_in == pytest.approx(1177.17)
+    recorder[STAT] = 1170.0  # Monatstarif rückwirkend nach unten korrigiert
+    asyncio.run(ctrl._async_update_feed_in_statistic())
+    assert ctrl.earnings_feed_in == pytest.approx(1170.0)
+    del recorder[STAT]  # Statistik fehlt → letzter Wert bleibt
+    asyncio.run(ctrl._async_update_feed_in_statistic())
+    assert ctrl.earnings_feed_in == pytest.approx(1170.0)
+
+
+def test_changed_or_removed_statistic_does_not_use_old_value(recorder):
+    ctrl, _, entry = _ctrl(_base_data(**{CONF_FEED_IN_STATISTIC: STAT}))
+    ctrl._accumulated_earnings_feed = 50.0
+    recorder[STAT] = 1177.17
+    asyncio.run(ctrl._async_update_feed_in_statistic())
+    for value in ("other:revenue", None, "  "):
+        entry.options = {CONF_FEED_IN_STATISTIC: value}
+        ctrl._load_options()
+        assert ctrl.earnings_feed_in == pytest.approx(50.0)
+
+
+def test_statistic_survives_restart_with_helper(recorder):
+    """Der Helper-Offset darf nach dem Neustart nicht gegen den Akkumulator rechnen."""
+    data = _base_data(**{
+        CONF_FEED_IN_STATISTIC: STAT,
+        CONF_AMORTISATION_HELPER: HELPER,
+        CONF_RESTORE_FROM_HELPER: True,
+    })
+    ctrl, _, _ = _ctrl(data)
+    ctrl._accumulated_savings_self = 3000.0
+    ctrl._accumulated_earnings_feed = 1434.0
+    recorder[STAT] = 1177.0
+    asyncio.run(ctrl._async_update_feed_in_statistic())
+    assert ctrl.total_savings == pytest.approx(4177.0)
+
+    new, hass, _ = _ctrl(data)
+    hass.states.set(HELPER, "4177.0", {"min": 0, "max": 100000})
+    new.restore_state(_storage_roundtrip(ctrl))
+    asyncio.run(new._restore_from_helper())
+    asyncio.run(new._async_update_feed_in_statistic())
+    assert new.total_savings == pytest.approx(4177.0)
+
+
+def _battery_ctrl():
+    ctrl, hass, entry = _ctrl(_base_data(**{
+        CONF_BATTERY_CHARGE_ENTITY: "sensor.charge",
+        CONF_BATTERY_DISCHARGE_ENTITY: "sensor.discharge",
+    }))
+    for eid, value in (("sensor.pv", 34187.1), ("sensor.export", 17629.3),
+                       ("sensor.charge", 7061.3), ("sensor.discharge", 5553.7)):
+        hass.states.set(eid, value, {"unit_of_measurement": "kWh"})
+    return ctrl, hass, entry
+
+
+def test_reset_deducts_battery_losses():
+    ctrl, _, _ = _battery_ctrl()
+    ctrl._total_self_consumption_kwh = 17607.8
+    assert ctrl.reset_amortisation_tracking() is True
+    assert ctrl._total_self_consumption_kwh == pytest.approx(34187.1 - 17629.3 - 1507.6)
+    assert ctrl.savings_self_consumption == pytest.approx(15050.2 * 0.30)
+
+
+@pytest.mark.parametrize("entity", ["sensor.pv", "sensor.export", "sensor.charge"])
+def test_reset_refused_while_meter_unavailable(entity):
+    ctrl, hass, _ = _battery_ctrl()
+    ctrl._total_self_consumption_kwh = 17607.8
+    ctrl._accumulated_savings_self = 3334.0
+    hass.states.set(entity, "unavailable")
+    assert ctrl.reset_amortisation_tracking() is False
+    assert ctrl._total_self_consumption_kwh == 17607.8
+    assert ctrl.savings_self_consumption == 3334.0
+
+
+def test_first_init_without_battery_values_still_works():
+    ctrl, hass, _ = _battery_ctrl()
+    hass.states.set("sensor.charge", "unavailable")
+    ctrl._initialize_from_sensors()
+    assert ctrl._total_self_consumption_kwh == pytest.approx(34187.1 - 17629.3)

@@ -54,6 +54,9 @@
     }
   },
   "options": {
+    "abort": {
+      "sensors_unavailable": "Nie zresetowano: licznik PV, eksportu lub baterii jest niedostępny. Spróbuj ponownie później."
+    },
     "step": {
       "init": {
         "title": "Ustawienia PV Energy Management+",
@@ -96,6 +99,7 @@
           "feed_in_tariff_unit": "Jednostka stawki odkupu",
           "feed_in_tariff": "Stawka odkupu — awaryjna",
           "feed_in_tariff_entity": "Stawka odkupu z sensora (opcjonalnie)",
+          "feed_in_statistic": "Przychód z eksportu ze statystyki (opcjonalnie)",
           "installation_cost": "Koszt instalacji systemu PV",
           "installation_date": "Data uruchomienia",
           "yearly_cost": "Koszty roczne",

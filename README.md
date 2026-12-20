@@ -307,7 +307,7 @@ Under **Settings > Devices & Services > PV Energy Management+ > Configure**:
 | Category | What you can configure |
 |----------|----------------------|
 | **Sensors** | PV Production, Grid Export, Grid Import, Consumption |
-| **Electricity Prices** | Fixed price, markup factor, dynamic sensor, feed-in tariff |
+| **Electricity Prices** | Fixed price, markup factor, dynamic sensor, feed-in tariff, feed-in revenue statistic |
 | **Amortization Helper** | input_number for persistent storage |
 | **Historical Data** | Already amortized amount, energy offsets |
 | **Electricity Quota** | Yearly kWh, start date, meter reading, seasonal calculation |
@@ -464,6 +464,12 @@ For **spot tariffs** (aWATTar, smartENERGY) with battery management:
 
 ## Changelog
 
+### v2.8.0
+- **Neu:** Einspeiseerlös aus einer Statistik (Optionen → Tarif & Kosten), z. B. `oemag:feed_in_revenue`. Jeder Monat zählt mit seinem eigenen Tarif, auch wenn dieser erst rückwirkend feststeht. Die eigene Berechnung und die Einspeise-Korrektur (kWh) entfallen dann; ohne Statistik ändert sich nichts
+- **Fix:** Die Erstberechnung aus den Zählerständen zieht Speicherverluste ab (Ladung − Entladung), wenn beide Batterie-Zähler konfiguriert sind. Voraussetzung: Der PV-Zähler misst vor dem Speicher
+- **Fix:** Zurücksetzen → Amortisation bricht ab, wenn ein benötigter Zähler gerade nicht verfügbar ist, statt den Stand zu löschen
+- **Hinweis:** Bestehende Summen werden nicht automatisch korrigiert. Zurücksetzen → Amortisation berechnet sie neu und bewertet dabei den gesamten Eigenverbrauch zum aktuellen Strompreis
+
 ### v2.7.0
 - **Neu:** Saisonale Kontingent-Prognose. Die lineare Hochrechnung hat im Winter mit dem Jahresdurchschnitt gerechnet und eine große Reserve gemeldet, obwohl die verbrauchsstarken Monate noch kommen. Jetzt: Verbrauch bisher + Vorjahres-Netzbezug der restlichen Periode (Recorder-Statistik), skaliert mit den letzten 30 Tagen gegen dasselbe Fenster im Vorjahr (Faktor 0,5–2). Ohne ein Jahr Statistik bleibt es linear. Status-Text und -Icon richten sich nach der Prognose
 - **Fix:** „ROI pro Jahr" war falsch (zog Kosten/Laufzeit von der Jahresersparnis ab, z. B. −31 %/Jahr statt +11 %). Jetzt: durchschnittliche Ersparnis pro Jahr / Investition
@@ -533,7 +539,7 @@ For **spot tariffs** (aWATTar, smartENERGY) with battery management:
 
 ## Support
 
-[Report issues](https://github.com/hoizi89/pv_management_fix/issues) | [Discussions](https://github.com/hoizi89/pv_management_fix/discussions)
+[Report issues](https://github.com/hoizi89/pv_management_fix/issues) | [Discussions](https://github.com/hoizi89/pv_management_fix/discussions) | [Development notes](DEVELOPMENT.md)
 
 ## License
 

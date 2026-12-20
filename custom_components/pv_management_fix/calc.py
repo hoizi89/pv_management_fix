@@ -116,6 +116,29 @@ def revalue_energy_offset(
 
 
 # =============================================================================
+# ERSTBERECHNUNG AUS DEN ZÄHLERSTÄNDEN
+# =============================================================================
+
+
+def battery_losses_kwh(charge_kwh: float | None, discharge_kwh: float | None) -> float:
+    """Im Speicher verlorene (bzw. noch gespeicherte) Energie, nie negativ."""
+    if charge_kwh is None or discharge_kwh is None:
+        return 0.0
+    return max(0.0, charge_kwh - discharge_kwh)
+
+
+def initial_self_consumption_kwh(
+    pv_kwh: float, feed_in_kwh: float, losses_kwh: float = 0.0
+) -> float:
+    """Eigenverbrauch aus den Gesamtzählern: PV - Einspeisung - Speicherverluste.
+
+    Was im Speicher verloren geht, hat keinen Netzbezug ersetzt und ist daher
+    keine Ersparnis.
+    """
+    return max(0.0, pv_kwh - feed_in_kwh - losses_kwh)
+
+
+# =============================================================================
 # HELPER-RESTORE (#1 / #2)
 # =============================================================================
 

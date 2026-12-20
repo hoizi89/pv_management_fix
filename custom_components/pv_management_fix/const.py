@@ -28,6 +28,8 @@ CONF_ELECTRICITY_PRICE_UNIT: Final[str] = "electricity_price_unit"
 CONF_FEED_IN_TARIFF: Final[str] = "feed_in_tariff"
 CONF_FEED_IN_TARIFF_ENTITY: Final[str] = "feed_in_tariff_entity"
 CONF_FEED_IN_TARIFF_UNIT: Final[str] = "feed_in_tariff_unit"
+# Statistic with the cumulative feed-in revenue in € (e.g. "oemag:feed_in_revenue")
+CONF_FEED_IN_STATISTIC: Final[str] = "feed_in_statistic"
 
 # --- Price units --------------------------------------------------------------
 PRICE_UNIT_EUR: Final[str] = "eur"

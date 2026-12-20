@@ -831,6 +831,10 @@ class EarningsFeedInSensor(BaseEntity):
         return {
             "feed_in_kwh": f"{self.ctrl.feed_in_kwh:.2f} kWh",
             "current_tariff": f"{self.ctrl.current_feed_in_tariff:.4f} €/kWh",
+            "source": (
+                self.ctrl.feed_in_statistic
+                if self.ctrl.feed_in_statistic_eur is not None else "tariff"
+            ),
         }
 
 

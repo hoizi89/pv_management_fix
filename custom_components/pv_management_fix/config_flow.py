@@ -12,6 +12,7 @@ from .const import (
     CONF_GRID_IMPORT_ENTITY, CONF_CONSUMPTION_ENTITY,
     CONF_ELECTRICITY_PRICE, CONF_ELECTRICITY_PRICE_ENTITY, CONF_ELECTRICITY_PRICE_UNIT,
     CONF_FEED_IN_TARIFF, CONF_FEED_IN_TARIFF_ENTITY, CONF_FEED_IN_TARIFF_UNIT,
+    CONF_FEED_IN_STATISTIC,
     CONF_INSTALLATION_COST, CONF_INSTALLATION_DATE,
     CONF_SAVINGS_OFFSET, CONF_FIXED_PRICE, CONF_MARKUP_FACTOR,
     CONF_GRID_FEE, CONF_TAXES_LEVIES, CONF_VAT_PERCENT,
@@ -311,7 +312,8 @@ class PVManagementFixOptionsFlow(config_entries.OptionsFlow):
         """Tarif, Kosten, Quota, Anschaffung konfigurieren."""
         if user_input is not None:
             return await self._save_and_return_to_menu(user_input, optional_entity_keys=(
-                CONF_ELECTRICITY_PRICE_ENTITY, CONF_FEED_IN_TARIFF_ENTITY))
+                CONF_ELECTRICITY_PRICE_ENTITY, CONF_FEED_IN_TARIFF_ENTITY,
+                CONF_FEED_IN_STATISTIC))
 
         return self.async_show_form(
             step_id="tariff",
@@ -390,6 +392,7 @@ class PVManagementFixOptionsFlow(config_entries.OptionsFlow):
                     ),
                 self._optional_entity(CONF_FEED_IN_TARIFF_ENTITY):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain=["sensor", "input_number"])),
+                self._optional_entity(CONF_FEED_IN_STATISTIC): selector.TextSelector(),
 
                 # Amortisation
                 vol.Required(CONF_INSTALLATION_COST, default=self._get_val(CONF_INSTALLATION_COST, DEFAULT_INSTALLATION_COST)):
@@ -659,7 +662,8 @@ class PVManagementFixOptionsFlow(config_entries.OptionsFlow):
             ctrl = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id, {}).get(DATA_CTRL)
             if ctrl and target:
                 if target == "amortisation":
-                    ctrl.reset_amortisation_tracking()
+                    if not ctrl.reset_amortisation_tracking():
+                        return self.async_abort(reason="sensors_unavailable")
                     _LOGGER.info("Reset via Settings: Amortisation neu initialisiert")
                 elif target == "grid_import":
                     ctrl.reset_grid_import_tracking()

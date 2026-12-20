@@ -1,3 +1,9 @@
+"""PV Energy Management+ (Fixpreis-Variante).
+
+Der Controller PVManagementFixController liest die Zähler, rechnet Ersparnis
+und Amortisation und speichert seinen Stand über den Hauptsensor. Reine
+Rechenfunktionen liegen in calc.py. Überblick und Testanleitung: DEVELOPMENT.md.
+"""
 from __future__ import annotations
 
 import logging
@@ -16,6 +22,7 @@ from .const import (
     CONF_GRID_IMPORT_ENTITY, CONF_CONSUMPTION_ENTITY,
     CONF_ELECTRICITY_PRICE, CONF_ELECTRICITY_PRICE_ENTITY, CONF_ELECTRICITY_PRICE_UNIT,
     CONF_FEED_IN_TARIFF, CONF_FEED_IN_TARIFF_ENTITY, CONF_FEED_IN_TARIFF_UNIT,
+    CONF_FEED_IN_STATISTIC,
     CONF_INSTALLATION_COST, CONF_INSTALLATION_DATE, CONF_SAVINGS_OFFSET,
     CONF_ENERGY_OFFSET_SELF, CONF_ENERGY_OFFSET_EXPORT, CONF_EXPORT_METER_AT_START,
     CONF_FIXED_PRICE, CONF_MARKUP_FACTOR, CONF_GRID_FEE, CONF_TAXES_LEVIES, CONF_VAT_PERCENT,
@@ -54,6 +61,7 @@ from .calc import (
     offset_value_eur, revalue_energy_offset,
     max_delta_kwh, previous_month,
     seasonal_quota_forecast, annual_yield_percent,
+    battery_losses_kwh, initial_self_consumption_kwh,
 )
 
 # Seasonal quota forecast: compare the last N days with the same window
@@ -91,6 +99,11 @@ class PVManagementFixController:
         # Getrennt vom Options-Offset, damit _load_options() ihn nicht
         # überschreibt (Befund #1). Muss vor _load_options() existieren.
         self._helper_offset: float | None = None
+
+        # Einspeiseerlös aus einer Statistik: (statistic_id, €). Die ID gehört
+        # dazu, damit nach einem Wechsel nie der Wert der alten Statistik gilt.
+        self._feed_in_statistic_value: tuple[str, float] | None = None
+        self._feed_in_statistic_warned = False
 
         # Konfigurierbare Werte (aus Options, fallback zu data)
         self._load_options()
@@ -262,6 +275,7 @@ class PVManagementFixController:
         self.feed_in_tariff = opts.get(CONF_FEED_IN_TARIFF, DEFAULT_FEED_IN_TARIFF)
         self.feed_in_tariff_entity = opts.get(CONF_FEED_IN_TARIFF_ENTITY)
         self.feed_in_tariff_unit = opts.get(CONF_FEED_IN_TARIFF_UNIT, DEFAULT_FEED_IN_TARIFF_UNIT)
+        self.feed_in_statistic = (opts.get(CONF_FEED_IN_STATISTIC) or "").strip() or None
 
         # Kosten und Datum
         raw_cost = opts.get(CONF_INSTALLATION_COST, DEFAULT_INSTALLATION_COST)
@@ -913,8 +927,23 @@ class PVManagementFixController:
         )
 
     @property
+    def feed_in_statistic_eur(self) -> float | None:
+        """Erlös aus der konfigurierten Statistik, None wenn (noch) nicht gelesen."""
+        value = self._feed_in_statistic_value
+        if value is None or value[0] != self.feed_in_statistic:
+            return None
+        return value[1]
+
+    @property
     def earnings_feed_in(self) -> float:
-        """Einnahmen durch Einspeisung inkl. Korrektur (€-Wert festgeschrieben, Issue #19)."""
+        """Einnahmen durch Einspeisung inkl. Korrektur (€-Wert festgeschrieben, Issue #19).
+
+        Mit Erlös-Statistik gilt deren Summe: Sie rechnet jeden Monat mit seinem
+        eigenen Tarif und korrigiert auch rückwirkend, der Akkumulator kennt nur
+        den Tarif zum Zeitpunkt der Einspeisung. Die kWh-Korrektur entfällt dann.
+        """
+        if (from_statistic := self.feed_in_statistic_eur) is not None:
+            return from_statistic
         if self.energy_offset_export == 0 and not self._offset_export_applied_kwh:
             return self._accumulated_earnings_feed
         return self._accumulated_earnings_feed + offset_value_eur(
@@ -1900,6 +1929,11 @@ class PVManagementFixController:
         self._offset_export_applied_kwh = safe_float_or_none(data.get("energy_offset_export_applied_kwh"))
         self._offset_export_eur = safe_float_or_none(data.get("energy_offset_export_eur"))
 
+        stat_id = data.get("feed_in_statistic_id")
+        stat_eur = safe_float_or_none(data.get("feed_in_statistic_eur"))
+        if stat_id and stat_eur is not None:
+            self._feed_in_statistic_value = (str(stat_id), stat_eur)
+
         today = dt_util.now().date()
 
         # Daily tracking restore
@@ -2109,7 +2143,16 @@ class PVManagementFixController:
         # A meter that did not start at zero with the PV carries kWh from before
         # it; those are not this system's export, and not missing self-consumption.
         feed_in = max(0.0, export_total - self.export_meter_at_start)
-        self_consumption = max(0, pv_total - feed_in)
+        losses = 0.0
+        if self.battery_charge_entity and self.battery_discharge_entity:
+            charge, discharge = self.battery_charge_total, self.battery_discharge_total
+            if charge is None or discharge is None:
+                _LOGGER.warning(
+                    "Batterie-Zähler nicht verfügbar — Speicherverluste werden bei der "
+                    "Initialisierung nicht abgezogen. Später über Zurücksetzen → Amortisation nachholen."
+                )
+            losses = battery_losses_kwh(charge, discharge)
+        self_consumption = initial_self_consumption_kwh(pv_total, feed_in, losses)
 
         # Bei Fixpreis: Berechne mit dem Brutto-Preis (inkl. Netz/Steuern)
         savings_self = self_consumption * self.gross_price
@@ -2166,6 +2209,10 @@ class PVManagementFixController:
             "monthly_summary_year": self._monthly_summary_year,
             # Helper-Offset (Befund #1)
             "helper_offset": self._helper_offset,
+            # Erlös-Statistik: muss vor dem Helper-Restore bekannt sein, sonst
+            # würde der Helper-Offset gegen den Akkumulator gerechnet.
+            "feed_in_statistic_id": (self._feed_in_statistic_value or (None, None))[0],
+            "feed_in_statistic_eur": (self._feed_in_statistic_value or (None, None))[1],
         }
 
     def get_string_production_kwh(self, entity_id: str) -> float:
@@ -2498,6 +2545,40 @@ class PVManagementFixController:
         self._last_pv_production_kwh = current_pv
         self._last_grid_export_kwh = current_export
         self._last_grid_import_kwh = current_import
+        self._notify_entities()
+
+    async def _async_update_feed_in_statistic(self) -> None:
+        """Liest den kumulierten Einspeiseerlös (€) aus der Recorder-Statistik.
+
+        Bei Fehlern oder fehlender Statistik bleibt der letzte Wert gültig;
+        gab es noch keinen, rechnet earnings_feed_in mit dem Akkumulator.
+        """
+        stat_id = self.feed_in_statistic
+        if not stat_id:
+            return
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import get_last_statistics
+
+            result = await get_instance(self.hass).async_add_executor_job(
+                get_last_statistics, self.hass, 1, stat_id, True, {"sum"}
+            )
+            rows = (result or {}).get(stat_id) or []
+            total = rows[0].get("sum") if rows else None
+        except Exception as err:  # Recorder nicht bereit o. Ä.
+            _LOGGER.debug("Erlös-Statistik %s nicht lesbar: %s", stat_id, err)
+            return
+        if self._stopping or stat_id != self.feed_in_statistic:
+            return
+        if total is None:
+            if not self._feed_in_statistic_warned:
+                self._feed_in_statistic_warned = True
+                _LOGGER.warning(
+                    "Erlös-Statistik %s hat keine Summe — bitte die Statistik-ID prüfen", stat_id
+                )
+            return
+        self._feed_in_statistic_warned = False
+        self._feed_in_statistic_value = (stat_id, float(total))
         self._notify_entities()
 
     async def _async_update_quota_seasonal(self) -> None:
@@ -2880,6 +2961,22 @@ class PVManagementFixController:
             )
         )
 
+        # Erlös-Statistik: kurz nach dem Start, dann stündlich. Immer registriert,
+        # weil die Statistik auch ohne Reload in den Optionen gesetzt werden kann.
+        @callback
+        def _schedule_feed_in_statistic(_now: datetime) -> None:
+            if not self._stopping and self.feed_in_statistic:
+                self.hass.async_create_task(self._async_update_feed_in_statistic())
+
+        self._remove_listeners.append(
+            async_call_later(self.hass, 30.0, _schedule_feed_in_statistic)
+        )
+        self._remove_listeners.append(
+            async_track_time_interval(
+                self.hass, _schedule_feed_in_statistic, timedelta(hours=1),
+            )
+        )
+
         # Seasonal quota forecast: shortly after start, then hourly
         if self.quota_enabled and self.grid_import_entity:
             from homeassistant.helpers.event import async_call_later as _call_later
@@ -2985,7 +3082,22 @@ class PVManagementFixController:
                 _LOGGER.debug("Forecaster-Stop Fehler (ignoriert): %s", e)
             self.forecaster = None
 
-    def reset_amortisation_tracking(self) -> None:
+    def _init_sensors_available(self) -> bool:
+        """True, wenn alle für die Erstberechnung konfigurierten Zähler Werte liefern."""
+        entity_ids = [self.pv_production_entity, self.grid_export_entity]
+        if self.battery_charge_entity and self.battery_discharge_entity:
+            entity_ids += [self.battery_charge_entity, self.battery_discharge_entity]
+        for entity_id in filter(None, entity_ids):
+            state = self.hass.states.get(entity_id)
+            try:
+                if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    return False
+                float(state.state)
+            except (ValueError, TypeError):
+                return False
+        return True
+
+    def reset_amortisation_tracking(self) -> bool:
         """Amortisation neu aus den Sensor-Totals initialisieren (Options → Reset).
 
         Baselines werden IMMER verworfen: Schlägt die Neu-Initialisierung fehl
@@ -2993,7 +3105,13 @@ class PVManagementFixController:
         gesetzten Totals gerechnet. Der Helper-Offset wird ebenfalls verworfen —
         nach dem Reset gilt der neu berechnete Stand (+ Options-Offset), der
         dann in den Helper synchronisiert wird.
+
+        Liefert ein benötigter Zähler gerade keinen Wert, passiert nichts (False):
+        Sonst wäre der Stand gelöscht, ohne neu berechnet zu werden.
         """
+        if not self._init_sensors_available():
+            _LOGGER.warning("Amortisation nicht zurückgesetzt: PV-, Einspeise- oder Batterie-Zähler nicht verfügbar")
+            return False
         self._total_self_consumption_kwh = 0.0
         self._total_feed_in_kwh = 0.0
         self._accumulated_savings_self = 0.0
@@ -3010,6 +3128,7 @@ class PVManagementFixController:
         self._last_pv_production_kwh = self._pv_production_kwh
         self._last_grid_export_kwh = self._grid_export_kwh
         self._notify_entities()
+        return True
 
     def reset_grid_import_tracking(self) -> None:
         """Setzt das Strompreis-Tracking auf 0 zurück."""
@@ -3160,6 +3279,8 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
                     # Preis bewerten (Issue #19)
                     ctrl._fix_offset_valuation()
                     ctrl._notify_entities()
+                    # Neu gewählte Erlös-Statistik sofort lesen
+                    await ctrl._async_update_feed_in_statistic()
                     _LOGGER.info("PV Management Fixpreis Optionen aktualisiert")
     except Exception as e:
         _LOGGER.error("Fehler beim Aktualisieren der Optionen: %s", e)
